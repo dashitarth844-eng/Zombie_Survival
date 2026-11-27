@@ -6,6 +6,7 @@ import sys
 import pygame
 import database
 
+from audio_manager import AudioManager
 from bullet import Bullet
 from player import CHARACTER_ARCHETYPES, Player
 from zombie import Zombie
@@ -27,6 +28,7 @@ screen = pygame.display.set_mode(
 pygame.display.set_caption("Zombie Survival")
 
 clock = pygame.time.Clock()
+audio = AudioManager()
 
 
 # ==================================================
@@ -99,6 +101,8 @@ tank_image = load_zombie_image("tank.png", 120)
 # ==================================================
 
 current_screen = "menu"
+settings_return_screen = "menu"
+active_slider = None
 
 player = None
 player_name = "Player"
@@ -126,6 +130,7 @@ COMBO_WINDOW_MS = 2600
 active_play_ms = 0
 last_shot_time = -1000
 damage_vignette_until = -1
+next_growl_at_ms = 2500
 
 loading_start_time = 0
 game_saved = False
@@ -137,6 +142,28 @@ upgrade_levels = {
     "health": 0,
     "speed": 0,
 }
+
+# Start menu horror ambience on boot
+audio.play_music("menu", fade_ms=900)
+
+
+# ==================================================
+# AUDIO SYNC HELPERS
+# ==================================================
+
+def has_boss_encounter():
+    return any(z.is_elite or z.zombie_type == "Tank" for z in zombies)
+
+
+def sync_gameplay_music():
+    target_track = "boss" if has_boss_encounter() else "gameplay"
+    audio.play_music(target_track, fade_ms=700)
+
+
+def enter_menu_screen(target_screen="menu"):
+    global current_screen
+    current_screen = target_screen
+    audio.play_music("menu", fade_ms=600)
 
 
 # ==================================================
@@ -212,6 +239,46 @@ def format_duration(seconds):
     if mins > 0:
         return f"{mins}m {secs:02d}s"
     return f"{secs}s"
+
+
+def draw_volume_slider(label, x, y, width, value, accent_color):
+    """Draw a horizontal 0-100% volume slider and return its track hitbox."""
+    pct = int(round(value * 100))
+    label_surf = font.render(f"{label}: {pct}%", True, WHITE)
+    screen.blit(label_surf, (x, y - 34))
+
+    track_height = 14
+    track_rect = pygame.Rect(x, y, width, track_height)
+    pygame.draw.rect(screen, PANEL, track_rect, border_radius=7)
+    pygame.draw.rect(screen, BORDER, track_rect, 2, border_radius=7)
+
+    fill_width = int(width * max(0.0, min(1.0, value)))
+    if fill_width > 0:
+        fill_color = GREY if audio.muted else accent_color
+        pygame.draw.rect(
+            screen,
+            fill_color,
+            (x, y, fill_width, track_height),
+            border_radius=7,
+        )
+
+    knob_x = x + fill_width
+    knob_y = y + track_height // 2
+    knob_color = GREY if audio.muted else WHITE
+    pygame.draw.circle(screen, knob_color, (knob_x, knob_y), 12)
+    pygame.draw.circle(screen, BORDER, (knob_x, knob_y), 12, 2)
+
+    # Slightly taller hitbox for easy dragging
+    return pygame.Rect(x - 10, y - 14, width + 20, track_height + 28), track_rect
+
+
+def update_slider_from_mouse(slider_name, mouse_x, track_rect):
+    ratio = (mouse_x - track_rect.x) / max(1, track_rect.width)
+    ratio = max(0.0, min(1.0, ratio))
+    if slider_name == "music":
+        audio.set_music_volume(ratio)
+    elif slider_name == "sfx":
+        audio.set_sfx_volume(ratio)
 
 
 # ==================================================
@@ -339,18 +406,22 @@ def apply_pickup(pickup):
         label = f"+{int(healed)} HP" if healed > 0 else "FULL HP"
         add_floating_text(px, py - 12, label, GREEN)
         spawn_particles(px, py, GREEN, count=10)
+        audio.play_sfx("pickup_medkit")
     elif kind == "rapid_fire":
         player.rapid_fire_until = active_play_ms + 6500
         add_floating_text(px, py - 12, "RAPID FIRE!", YELLOW)
         spawn_particles(px, py, YELLOW, count=10)
+        audio.play_sfx("pickup_rapid_fire")
     elif kind == "spread_shot":
         player.spread_shot_until = active_play_ms + 6500
         add_floating_text(px, py - 12, "SPREAD SHOT!", PURPLE)
         spawn_particles(px, py, PURPLE, count=10)
+        audio.play_sfx("pickup_spread_shot")
     elif kind == "shield":
         player.shield = min(40, player.shield + 15)
         add_floating_text(px, py - 12, "SHIELD +15", CYAN)
         spawn_particles(px, py, CYAN, count=10)
+        audio.play_sfx("pickup_shield")
 
 
 def update_effects():
@@ -464,7 +535,7 @@ def reset_game():
     global player, zombies, bullets, pickups, particles, floating_texts
     global wave, score, kills, combo_count, combo_expires_at
     global last_shot_time, active_play_ms, damage_vignette_until
-    global game_saved
+    global game_saved, next_growl_at_ms
 
     player = None
     zombies = []
@@ -482,6 +553,7 @@ def reset_game():
     active_play_ms = 0
     last_shot_time = -1000
     damage_vignette_until = -1
+    next_growl_at_ms = 2500
     game_saved = False
 
     for key in upgrade_levels:
@@ -523,11 +595,12 @@ def fire_player_weapon(target_x, target_y):
         )
 
     spawn_particles(sx, sy, YELLOW, count=4, speed_range=(1.0, 3.0), radius=2)
+    audio.play_sfx("gunshot")
     last_shot_time = active_play_ms
 
 
 def start_wave():
-    global zombies, bullets, pickups
+    global zombies, bullets, pickups, next_growl_at_ms
 
     zombies = []
     bullets = []
@@ -593,8 +666,12 @@ def start_wave():
         add_floating_text(
             SCREEN_WIDTH // 2, 130, f"WAVE {wave} - ALPHA BOSS INCOMING!", YELLOW
         )
+        audio.play_sfx("zombie_growl")
     else:
         add_floating_text(SCREEN_WIDTH // 2, 130, f"WAVE {wave}", CYAN)
+
+    next_growl_at_ms = active_play_ms + random.randint(2400, 4800)
+    sync_gameplay_music()
 
 
 def begin_game():
@@ -615,6 +692,7 @@ def begin_game():
     loading_start_time = pygame.time.get_ticks()
     game_saved = False
 
+    audio.stop_music(fade_ms=500)
     current_screen = "loading"
 
 
@@ -626,32 +704,101 @@ def draw_menu():
     draw_background()
 
     draw_centered_text(
-        "ZOMBIE SURVIVAL", 180, title_font, RED
+        "ZOMBIE SURVIVAL", 160, title_font, RED
     )
     draw_centered_text(
         "A 2D Top-Down Survival Shooter",
-        235, subtitle_font, GREY
+        215, subtitle_font, GREY
     )
 
     start_rect = draw_button(
         "START GAME",
-        SCREEN_WIDTH // 2 - 130, 320,
+        SCREEN_WIDTH // 2 - 130, 300,
         260, 55, GREEN
     )
 
     leaderboard_rect = draw_button(
         "LEADERBOARD",
-        SCREEN_WIDTH // 2 - 130, 395,
+        SCREEN_WIDTH // 2 - 130, 375,
         260, 55, BLUE
+    )
+
+    settings_rect = draw_button(
+        "AUDIO SETTINGS",
+        SCREEN_WIDTH // 2 - 130, 450,
+        260, 55, PANEL
     )
 
     exit_rect = draw_button(
         "EXIT",
-        SCREEN_WIDTH // 2 - 130, 470,
+        SCREEN_WIDTH // 2 - 130, 525,
         260, 55, RED
     )
 
-    return start_rect, leaderboard_rect, exit_rect
+    return start_rect, leaderboard_rect, settings_rect, exit_rect
+
+
+# ==================================================
+# AUDIO SETTINGS SCREEN
+# ==================================================
+
+def draw_audio_settings():
+    draw_background()
+
+    draw_centered_text(
+        "AUDIO SETTINGS", 110, title_font, CYAN
+    )
+    draw_centered_text(
+        "Adjust horror ambience and combat sound levels",
+        168, font, GREY
+    )
+
+    panel_rect = pygame.Rect(SCREEN_WIDTH // 2 - 280, 225, 560, 305)
+    pygame.draw.rect(screen, PANEL, panel_rect, border_radius=14)
+    pygame.draw.rect(screen, BORDER, panel_rect, 2, border_radius=14)
+
+    slider_x = SCREEN_WIDTH // 2 - 210
+    slider_w = 420
+
+    music_hitbox, music_track = draw_volume_slider(
+        "Music Volume",
+        slider_x,
+        285,
+        slider_w,
+        audio.music_volume,
+        PURPLE,
+    )
+
+    sfx_hitbox, sfx_track = draw_volume_slider(
+        "Sound Effects Volume",
+        slider_x,
+        375,
+        slider_w,
+        audio.sfx_volume,
+        CYAN,
+    )
+
+    mute_label = "SOUND: MUTED (M)" if audio.muted else "SOUND: ON (M)"
+    mute_color = RED if audio.muted else GREEN
+    mute_rect = draw_button(
+        mute_label,
+        SCREEN_WIDTH // 2 - 140,
+        445,
+        280,
+        52,
+        color=mute_color,
+    )
+
+    back_rect = draw_button(
+        "BACK",
+        SCREEN_WIDTH // 2 - 130,
+        575,
+        260,
+        52,
+        color=BLUE,
+    )
+
+    return music_hitbox, music_track, sfx_hitbox, sfx_track, mute_rect, back_rect
 
 
 # ==================================================
@@ -1134,21 +1281,26 @@ def draw_paused():
     screen.blit(PAUSE_OVERLAY, (0, 0))
 
     draw_centered_text(
-        "PAUSED", 240, title_font, YELLOW
+        "PAUSED", 220, title_font, YELLOW
     )
 
     resume_rect = draw_button(
         "RESUME",
-        SCREEN_WIDTH // 2 - 130, 330,
+        SCREEN_WIDTH // 2 - 130, 310,
         260, 55, GREEN
+    )
+    settings_rect = draw_button(
+        "AUDIO SETTINGS",
+        SCREEN_WIDTH // 2 - 130, 385,
+        260, 55, PANEL
     )
     menu_rect = draw_button(
         "MAIN MENU",
-        SCREEN_WIDTH // 2 - 130, 405,
+        SCREEN_WIDTH // 2 - 130, 460,
         260, 55, BLUE
     )
 
-    return resume_rect, menu_rect
+    return resume_rect, settings_rect, menu_rect
 
 
 # ==================================================
@@ -1304,8 +1456,13 @@ while running:
             if event.key == pygame.K_ESCAPE:
                 if current_screen == "game":
                     current_screen = "paused"
+                    audio.pause_music()
                 elif current_screen == "paused":
                     current_screen = "game"
+                    audio.resume_music()
+                elif current_screen == "audio_settings":
+                    active_slider = None
+                    current_screen = settings_return_screen
                 elif current_screen == "zombie_info":
                     current_screen = "difficulty"
                 elif current_screen == "player_setup":
@@ -1331,6 +1488,7 @@ while running:
 
             elif current_screen == "player_setup":
                 if event.key == pygame.K_c:
+                    audio.play_sfx("menu_click")
                     selected_character = (
                         "Survivor"
                         if selected_character == "Soldier"
@@ -1338,15 +1496,23 @@ while running:
                     )
 
                 elif event.key == pygame.K_RETURN:
+                    audio.play_sfx("menu_click")
                     begin_game()
 
             elif current_screen == "zombie_info":
                 if event.key == pygame.K_RETURN:
+                    audio.play_sfx("menu_click")
                     current_screen = "player_setup"
+
+            elif current_screen == "audio_settings":
+                if event.key == pygame.K_m:
+                    audio.toggle_mute()
+                    audio.play_sfx("menu_click")
 
             elif current_screen == "game":
                 if event.key == pygame.K_p:
                     current_screen = "paused"
+                    audio.pause_music()
                 elif (
                     event.key in (pygame.K_SPACE, pygame.K_LSHIFT, pygame.K_RSHIFT)
                     and player is not None
@@ -1363,65 +1529,119 @@ while running:
             elif current_screen == "paused":
                 if event.key == pygame.K_p:
                     current_screen = "game"
+                    audio.resume_music()
 
             elif current_screen == "wave_complete":
                 if event.key == pygame.K_c:
+                    audio.play_sfx("menu_click")
                     wave += 1
                     start_wave()
                     current_screen = "game"
                 elif event.key == pygame.K_m:
+                    audio.play_sfx("menu_click")
                     reset_game()
-                    current_screen = "menu"
+                    enter_menu_screen("menu")
 
             elif current_screen == "game_over":
                 if event.key == pygame.K_r:
+                    audio.play_sfx("menu_click")
                     reset_game()
-                    current_screen = "difficulty"
+                    enter_menu_screen("difficulty")
 
             if (
                 event.key == pygame.K_q
                 and current_screen in ("game", "paused")
             ):
                 reset_game()
-                current_screen = "menu"
+                enter_menu_screen("menu")
+
+        elif event.type == pygame.MOUSEBUTTONUP:
+            if event.button == 1:
+                active_slider = None
+
+        elif event.type == pygame.MOUSEMOTION:
+            if current_screen == "audio_settings" and active_slider is not None:
+                _, music_track, _, sfx_track, _, _ = draw_audio_settings()
+                if active_slider == "music":
+                    update_slider_from_mouse("music", event.pos[0], music_track)
+                elif active_slider == "sfx":
+                    update_slider_from_mouse("sfx", event.pos[0], sfx_track)
 
         elif event.type == pygame.MOUSEBUTTONDOWN:
 
             if current_screen == "menu":
-                start_rect, leaderboard_rect, exit_rect = draw_menu()
+                start_rect, leaderboard_rect, settings_rect, exit_rect = draw_menu()
 
                 if start_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     current_screen = "difficulty"
                 elif leaderboard_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     current_screen = "leaderboard"
+                elif settings_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
+                    settings_return_screen = "menu"
+                    current_screen = "audio_settings"
                 elif exit_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     running = False
+
+            elif current_screen == "audio_settings":
+                (
+                    music_hitbox,
+                    music_track,
+                    sfx_hitbox,
+                    sfx_track,
+                    mute_rect,
+                    back_rect,
+                ) = draw_audio_settings()
+
+                if music_hitbox.collidepoint(event.pos):
+                    active_slider = "music"
+                    update_slider_from_mouse("music", event.pos[0], music_track)
+                elif sfx_hitbox.collidepoint(event.pos):
+                    active_slider = "sfx"
+                    update_slider_from_mouse("sfx", event.pos[0], sfx_track)
+                elif mute_rect.collidepoint(event.pos):
+                    audio.toggle_mute()
+                    audio.play_sfx("menu_click")
+                elif back_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
+                    active_slider = None
+                    current_screen = settings_return_screen
 
             elif current_screen == "difficulty":
                 buttons = draw_difficulty()
                 easy, medium, hard, extreme, back = buttons
 
                 if easy.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     selected_difficulty = "Easy"
                     current_screen = "zombie_info"
                 elif medium.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     selected_difficulty = "Medium"
                     current_screen = "zombie_info"
                 elif hard.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     selected_difficulty = "Hard"
                     current_screen = "zombie_info"
                 elif extreme.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     selected_difficulty = "Extreme"
                     current_screen = "zombie_info"
                 elif back.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     current_screen = "menu"
 
             elif current_screen == "zombie_info":
                 continue_rect, back_rect = draw_zombie_information()
 
                 if continue_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     current_screen = "player_setup"
                 elif back_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     current_screen = "difficulty"
 
             elif current_screen == "player_setup":
@@ -1436,14 +1656,17 @@ while running:
                     name_input_active = False
 
                 if character_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     selected_character = (
                         "Survivor"
                         if selected_character == "Soldier"
                         else "Soldier"
                     )
                 elif start_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     begin_game()
                 elif back_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     current_screen = "zombie_info"
 
             elif current_screen == "game":
@@ -1454,45 +1677,59 @@ while running:
                 next_rect, menu_rect, upgrade_rects = draw_wave_complete()
 
                 if next_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     wave += 1
                     start_wave()
                     current_screen = "game"
                 elif menu_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     reset_game()
-                    current_screen = "menu"
+                    enter_menu_screen("menu")
                 else:
                     for key, btn_rect in upgrade_rects.items():
                         if btn_rect.collidepoint(event.pos):
-                            apply_upgrade(key)
+                            if apply_upgrade(key):
+                                audio.play_sfx("menu_click")
                             break
 
             elif current_screen == "paused":
-                resume_rect, menu_rect = draw_paused()
+                resume_rect, settings_rect, menu_rect = draw_paused()
 
                 if resume_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     current_screen = "game"
+                    audio.resume_music()
+                elif settings_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
+                    settings_return_screen = "paused"
+                    current_screen = "audio_settings"
                 elif menu_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     reset_game()
-                    current_screen = "menu"
+                    enter_menu_screen("menu")
 
             elif current_screen == "game_over":
                 restart_rect, menu_rect = draw_game_over()
 
                 if restart_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     reset_game()
-                    current_screen = "difficulty"
+                    enter_menu_screen("difficulty")
                 elif menu_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     reset_game()
-                    current_screen = "menu"
+                    enter_menu_screen("menu")
 
             elif current_screen == "leaderboard":
                 back_rect, filter_rects = draw_leaderboard()
 
                 if back_rect.collidepoint(event.pos):
+                    audio.play_sfx("menu_click")
                     current_screen = "menu"
                 else:
                     for diff_name, rect in filter_rects.items():
                         if rect.collidepoint(event.pos):
+                            audio.play_sfx("menu_click")
                             leaderboard_filter = diff_name
                             break
 
@@ -1527,10 +1764,19 @@ while running:
         if combo_count > 0 and active_play_ms >= combo_expires_at:
             combo_count = 0
 
+        # Periodic ambient zombie growl during combat
+        if zombies and active_play_ms >= next_growl_at_ms:
+            audio.play_sfx("zombie_growl")
+            next_growl_at_ms = active_play_ms + random.randint(2600, 5600)
+
         for zombie in zombies:
             zombie.move_towards_player(player, zombies)
+            prev_attack_time = zombie.last_attack_time
             dealt = zombie.attack_player(player, active_play_ms)
+            if zombie.last_attack_time != prev_attack_time:
+                audio.play_sfx("zombie_attack")
             if dealt > 0:
+                audio.play_sfx("player_damage")
                 damage_vignette_until = active_play_ms + 160
                 add_floating_text(
                     player.x, player.y - 30, f"-{int(dealt)}", RED
@@ -1582,6 +1828,7 @@ while running:
 
                     if zombie.health <= 0:
                         zombies.remove(zombie)
+                        audio.play_sfx("zombie_death")
                         kills += 1
                         combo_count += 1
                         combo_expires_at = active_play_ms + COMBO_WINDOW_MS
@@ -1611,16 +1858,24 @@ while running:
                             zombie.is_elite,
                         )
 
+                        # Return from boss music to gameplay suspense when last boss dies
+                        if zombies:
+                            sync_gameplay_music()
+
                     if bullet not in bullets:
                         break
 
         update_effects()
 
         if player.health <= 0:
+            audio.play_sfx("player_death")
+            audio.stop_music(fade_ms=600)
             save_current_game()
             current_screen = "game_over"
 
         elif not zombies:
+            audio.play_sfx("wave_complete")
+            audio.play_music("gameplay", fade_ms=600)
             current_screen = "wave_complete"
 
     # ==================================================
@@ -1629,6 +1884,9 @@ while running:
 
     if current_screen == "menu":
         draw_menu()
+
+    elif current_screen == "audio_settings":
+        draw_audio_settings()
 
     elif current_screen == "difficulty":
         draw_difficulty()
@@ -1660,6 +1918,7 @@ while running:
     pygame.display.flip()
 
 
+audio.shutdown()
 pygame.mouse.set_visible(True)
 pygame.quit()
 sys.exit()
