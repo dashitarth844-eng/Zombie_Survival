@@ -1,276 +1,525 @@
-import math
-import pygame
 
+import pygame
+import math
+import os
+
+
+# ==================================================
+# CHARACTER ARCHETYPES
+# ==================================================
 
 CHARACTER_ARCHETYPES = {
     "Soldier": {
-        "speed": 5.0,
+        "description": "Balanced combat specialist",
         "max_health": 100,
+        "speed": 4.0,
+        "bullet_damage": 20,
         "shoot_cooldown": 280,
-        "bullet_damage": 25,
         "dash_cooldown": 2200,
-        "color": (50, 120, 220),
-        "accent": (120, 185, 255),
-        "description": "Balanced armor, high damage rounds",
+        "accent": (65, 145, 240),
     },
+
     "Survivor": {
-        "speed": 6.2,
+        "description": "Fast survivor with improved mobility",
         "max_health": 85,
-        "shoot_cooldown": 230,
-        "bullet_damage": 22,
-        "dash_cooldown": 1700,
-        "color": (46, 168, 156),
-        "accent": (110, 235, 215),
-        "description": "Fast movement, rapid trigger & dash",
+        "speed": 4.8,
+        "bullet_damage": 18,
+        "shoot_cooldown": 240,
+        "dash_cooldown": 1800,
+        "accent": (70, 210, 110),
     },
 }
 
 
+# ==================================================
+# PLAYER CLASS
+# ==================================================
+
 class Player:
-    def __init__(self, x, y, name, character):
+
+    def __init__(
+        self,
+        x,
+        y,
+        player_name="Player",
+        character_type="Soldier"
+    ):
+
+        # --------------------------------------------------
+        # CHARACTER SELECTION
+        # --------------------------------------------------
+
+        if character_type not in CHARACTER_ARCHETYPES:
+            character_type = "Soldier"
+
+        self.character_type = character_type
+        self.player_name = player_name
+
+        stats = CHARACTER_ARCHETYPES[character_type]
+
+        # --------------------------------------------------
+        # POSITION
+        # --------------------------------------------------
+
         self.x = float(x)
         self.y = float(y)
 
-        self.name = name
-        self.character = character
+        self.width = 48
+        self.height = 48
+        self.radius = 20
 
-        archetype = CHARACTER_ARCHETYPES.get(
-            character, CHARACTER_ARCHETYPES["Soldier"]
-        )
+        # --------------------------------------------------
+        # CHARACTER STATS
+        # --------------------------------------------------
 
-        self.speed = archetype["speed"]
-        self.max_health = archetype["max_health"]
+        self.speed = stats["speed"]
+
+        self.max_health = stats["max_health"]
         self.health = float(self.max_health)
-        self.shoot_cooldown = archetype["shoot_cooldown"]
-        self.bullet_damage = archetype["bullet_damage"]
-        self.dash_cooldown = archetype["dash_cooldown"]
 
-        self.radius = 25
-        self.color = archetype["color"]
-        self.accent_color = archetype["accent"]
+        self.bullet_damage = stats["bullet_damage"]
+        self.shoot_cooldown = stats["shoot_cooldown"]
 
-        # Combat & movement state
-        self.aim_angle = 0.0
-        self.last_move_dx = 1.0
-        self.last_move_dy = 0.0
+        self.accent = stats["accent"]
+
+        # --------------------------------------------------
+        # SHIELD
+        # --------------------------------------------------
+
         self.shield = 0
+
+        # --------------------------------------------------
+        # SCRAP
+        # --------------------------------------------------
+
         self.scrap = 0
 
-        # Dash state
-        self.is_dashing = False
-        self.dash_speed = 14.5
-        self.dash_duration = 160
-        self.dash_end_time = -1
+        # --------------------------------------------------
+        # AIMING
+        # --------------------------------------------------
+
+        self.angle = 0
+
+        # --------------------------------------------------
+        # MOVEMENT
+        # --------------------------------------------------
+
+        self.velocity_x = 0
+        self.velocity_y = 0
+
+        # --------------------------------------------------
+        # DASH SYSTEM
+        # --------------------------------------------------
+
+        self.dash_duration = 180
+
+        self.dash_cooldown = stats["dash_cooldown"]
+
         self.last_dash_time = -10000
-        self.dash_dx = 1.0
-        self.dash_dy = 0.0
 
-        # Power-up timers & hit feedback (measured in active_play_ms)
-        self.rapid_fire_until = -1
-        self.spread_shot_until = -1
-        self.hit_flash_until = -1
-        self.invulnerable_until = -1
+        self.dash_until = 0
 
-        self._name_font = pygame.font.Font(None, 28)
+        self.dash_direction_x = 0
+        self.dash_direction_y = 0
+
+        self.dash_distance_speed = 12
+
+        # --------------------------------------------------
+        # POWER-UPS
+        # --------------------------------------------------
+
+        self.rapid_fire_until = 0
+        self.spread_shot_until = 0
+
+        # --------------------------------------------------
+        # CHARACTER IMAGE
+        # --------------------------------------------------
+
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+
+        character_folder = os.path.join(
+            base_dir,
+            "assets",
+            "characters"
+        )
+
+        # Accept both the correct spelling and the filename currently
+        # shown in your Explorer ("soilder.png").
+        character_files = {
+            "Soldier": ("soldier.png", "soilder.png"),
+            "Survivor": ("survivor.png",),
+        }
+
+        fallback_files = ("player.png",)
+        self.original_image = None
+        loaded_path = None
+
+        # Try the selected character's possible filenames in order.
+        for filename in character_files[character_type]:
+            character_path = os.path.join(character_folder, filename)
+            try:
+                self.original_image = pygame.image.load(
+                    character_path
+                ).convert_alpha()
+                loaded_path = character_path
+                print(f"Loaded character: {character_type} ({filename})")
+                break
+            except (pygame.error, FileNotFoundError, OSError):
+                continue
+
+        # If the selected character image is unavailable, try player.png.
+        if self.original_image is None:
+            for filename in fallback_files:
+                fallback_path = os.path.join(character_folder, filename)
+                try:
+                    self.original_image = pygame.image.load(
+                        fallback_path
+                    ).convert_alpha()
+                    loaded_path = fallback_path
+                    print(f"Loaded fallback player image: {filename}")
+                    break
+                except (pygame.error, FileNotFoundError, OSError):
+                    continue
+
+        if self.original_image is None:
+            print(
+                "Player image not found. Checked soldier.png, soilder.png, "
+                "survivor.png and player.png. Using temporary fallback graphics."
+            )
+
+        # Resize character image
+        if self.original_image is not None:
+
+            self.original_image = pygame.transform.smoothscale(
+                self.original_image,
+                (self.width, self.height)
+            )
+
+        self.image = self.original_image
+
+
+    # ==================================================
+    # MOVEMENT
+    # ==================================================
+
+    def move(self, active_play_ms):
+
+        keys = pygame.key.get_pressed()
+
+        self.velocity_x = 0
+        self.velocity_y = 0
+
+        # WASD and arrow key support
+
+        if keys[pygame.K_w] or keys[pygame.K_UP]:
+            self.velocity_y = -1
+
+        if keys[pygame.K_s] or keys[pygame.K_DOWN]:
+            self.velocity_y = 1
+
+        if keys[pygame.K_a] or keys[pygame.K_LEFT]:
+            self.velocity_x = -1
+
+        if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
+            self.velocity_x = 1
+
+        # Prevent diagonal movement from being faster
+
+        if self.velocity_x != 0 and self.velocity_y != 0:
+
+            self.velocity_x *= 0.7071
+            self.velocity_y *= 0.7071
+
+        # Normal movement
+
+        self.x += self.velocity_x * self.speed
+        self.y += self.velocity_y * self.speed
+
+        # Dash movement
+
+        if active_play_ms < self.dash_until:
+
+            self.x += self.dash_direction_x * self.dash_distance_speed
+            self.y += self.dash_direction_y * self.dash_distance_speed
+
+
+    # ==================================================
+    # SCREEN BOUNDARIES
+    # ==================================================
+
+    def keep_inside_screen(self, screen_width, screen_height):
+
+        half_width = self.width // 2
+        half_height = self.height // 2
+
+        self.x = max(
+            half_width,
+            min(screen_width - half_width, self.x)
+        )
+
+        self.y = max(
+            half_height,
+            min(screen_height - half_height, self.y)
+        )
+
+
+    # ==================================================
+    # AIMING
+    # ==================================================
 
     def update_aim(self, mouse_pos):
-        """Point the player's aim angle toward the mouse cursor."""
-        mx, my = mouse_pos
-        self.aim_angle = math.atan2(my - self.y, mx - self.x)
 
-    def get_effective_shoot_cooldown(self, current_time):
-        """Return shoot cooldown factoring in temporary Rapid Fire buff."""
-        if current_time < self.rapid_fire_until:
-            return max(90, int(self.shoot_cooldown * 0.55))
-        return self.shoot_cooldown
+        mouse_x, mouse_y = mouse_pos
 
-    def has_spread_shot(self, current_time):
-        """Check whether triple-bullet Spread Shot is active."""
-        return current_time < self.spread_shot_until
+        dx = mouse_x - self.x
+        dy = mouse_y - self.y
 
-    def try_dash(self, current_time=None):
-        """Trigger a quick directional dash if off cooldown."""
-        if current_time is None:
-            current_time = pygame.time.get_ticks()
+        self.angle = math.atan2(dy, dx)
 
-        if self.is_dashing:
-            return False
 
-        if current_time - self.last_dash_time < self.dash_cooldown:
+    def aim_at_mouse(self):
+
+        self.update_aim(pygame.mouse.get_pos())
+
+
+    # ==================================================
+    # DASH
+    # ==================================================
+
+    def try_dash(self, active_play_ms):
+
+        if (
+            active_play_ms - self.last_dash_time
+            < self.dash_cooldown
+        ):
             return False
 
         keys = pygame.key.get_pressed()
-        dx = 0.0
-        dy = 0.0
+
+        dx = 0
+        dy = 0
 
         if keys[pygame.K_w] or keys[pygame.K_UP]:
-            dy -= 1.0
+            dy -= 1
+
         if keys[pygame.K_s] or keys[pygame.K_DOWN]:
-            dy += 1.0
+            dy += 1
+
         if keys[pygame.K_a] or keys[pygame.K_LEFT]:
-            dx -= 1.0
+            dx -= 1
+
         if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
-            dx += 1.0
+            dx += 1
 
-        dist = math.hypot(dx, dy)
-        if dist > 0:
-            self.dash_dx = dx / dist
-            self.dash_dy = dy / dist
-        else:
-            self.dash_dx = math.cos(self.aim_angle)
-            self.dash_dy = math.sin(self.aim_angle)
+        # If no movement key is pressed,
+        # dash toward the mouse
 
-        self.is_dashing = True
-        self.dash_end_time = current_time + self.dash_duration
-        self.last_dash_time = current_time
-        self.invulnerable_until = max(
-            self.invulnerable_until, self.dash_end_time + 40
+        if dx == 0 and dy == 0:
+
+            mouse_x, mouse_y = pygame.mouse.get_pos()
+
+            dx = mouse_x - self.x
+            dy = mouse_y - self.y
+
+        distance = math.hypot(dx, dy)
+
+        if distance == 0:
+            return False
+
+        self.dash_direction_x = dx / distance
+        self.dash_direction_y = dy / distance
+
+        self.last_dash_time = active_play_ms
+
+        self.dash_until = (
+            active_play_ms + self.dash_duration
         )
+
         return True
 
-    def get_dash_progress(self, current_time):
-        """Return normalized dash readiness from 0.0 to 1.0."""
-        elapsed = current_time - self.last_dash_time
-        return max(0.0, min(1.0, elapsed / self.dash_cooldown))
 
-    def move(self, current_time=None):
-        """Move player with normalized WASD/Arrow controls or active dash."""
-        if current_time is None:
-            current_time = pygame.time.get_ticks()
+    def get_dash_progress(self, active_play_ms):
 
-        if self.is_dashing:
-            if current_time < self.dash_end_time:
-                self.x += self.dash_dx * self.dash_speed
-                self.y += self.dash_dy * self.dash_speed
-                return
-            self.is_dashing = False
+        elapsed = (
+            active_play_ms - self.last_dash_time
+        )
 
-        keys = pygame.key.get_pressed()
-        dx = 0.0
-        dy = 0.0
+        if elapsed >= self.dash_cooldown:
+            return 1.0
 
-        if keys[pygame.K_w] or keys[pygame.K_UP]:
-            dy -= 1.0
-        if keys[pygame.K_s] or keys[pygame.K_DOWN]:
-            dy += 1.0
-        if keys[pygame.K_a] or keys[pygame.K_LEFT]:
-            dx -= 1.0
-        if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
-            dx += 1.0
+        return max(
+            0.0,
+            min(
+                1.0,
+                elapsed / self.dash_cooldown
+            )
+        )
 
-        dist = math.hypot(dx, dy)
-        if dist > 0:
-            nx = dx / dist
-            ny = dy / dist
-            self.x += nx * self.speed
-            self.y += ny * self.speed
-            self.last_move_dx = nx
-            self.last_move_dy = ny
 
-    def take_damage(self, amount, current_time=None):
-        """Apply damage considering dash i-frames and shield. Returns HP lost."""
-        if current_time is None:
-            current_time = pygame.time.get_ticks()
+    # ==================================================
+    # SHOOTING
+    # ==================================================
 
-        if current_time < self.invulnerable_until:
-            return 0
+    def get_effective_shoot_cooldown(self, active_play_ms):
 
-        remaining = float(amount)
-        if self.shield > 0:
-            absorbed = min(self.shield, remaining)
-            self.shield -= absorbed
-            remaining -= absorbed
+        cooldown = self.shoot_cooldown
 
-        if remaining > 0:
-            self.health = max(0.0, self.health - remaining)
-            self.hit_flash_until = current_time + 140
+        # Rapid fire power-up
+        if active_play_ms < self.rapid_fire_until:
 
-        return remaining
-
-    def keep_inside_screen(self, width, height):
-        if self.x < self.radius:
-            self.x = float(self.radius)
-
-        if self.x > width - self.radius:
-            self.x = float(width - self.radius)
-
-        if self.y < self.radius:
-            self.y = float(self.radius)
-
-        if self.y > height - self.radius:
-            self.y = float(height - self.radius)
-
-    def draw(self, screen, current_time=None):
-        if current_time is None:
-            current_time = pygame.time.get_ticks()
-
-        cx, cy = int(self.x), int(self.y)
-
-        # Dash aura
-        if self.is_dashing:
-            pygame.draw.circle(
-                screen,
-                (120, 230, 255),
-                (cx, cy),
-                self.radius + 7,
-                2,
+            cooldown = max(
+                80,
+                int(cooldown * 0.45)
             )
 
-        # Shield aura
-        if self.shield > 0:
+        return cooldown
+
+
+    # ==================================================
+    # SPREAD SHOT
+    # ==================================================
+
+    def has_spread_shot(self, active_play_ms):
+
+        return (
+            active_play_ms
+            < self.spread_shot_until
+        )
+
+
+    # ==================================================
+    # DAMAGE
+    # ==================================================
+
+    def take_damage(self, damage, current_time=None):
+
+        damage = max(0, damage)
+
+        # Shield absorbs damage first
+
+        absorbed = min(self.shield, damage)
+
+        self.shield -= absorbed
+
+        remaining_damage = damage - absorbed
+
+        self.health -= remaining_damage
+
+        if self.health < 0:
+            self.health = 0
+
+        return remaining_damage
+
+
+    # ==================================================
+    # HEALING
+    # ==================================================
+
+    def heal(self, amount):
+
+        self.health += amount
+
+        if self.health > self.max_health:
+            self.health = self.max_health
+
+
+    # ==================================================
+    # ALIVE CHECK
+    # ==================================================
+
+    def is_alive(self):
+
+        return self.health > 0
+
+
+    # ==================================================
+    # POSITION
+    # ==================================================
+
+    def get_position(self):
+
+        return self.x, self.y
+
+
+    # ==================================================
+    # DRAW PLAYER
+    # ==================================================
+
+    def draw(self, screen, active_play_ms=0):
+
+        self.aim_at_mouse()
+
+        # --------------------------------------------------
+        # Sprite rendering
+        # --------------------------------------------------
+
+        if self.original_image is not None:
+
+            # Convert radians to degrees.
+            # Your supplied soldier sprite points to the RIGHT by default.
+            # Rotate it to follow the mouse aim direction.
+            rotation_angle = -math.degrees(self.angle)
+
+            rotated_image = pygame.transform.rotate(
+                self.original_image,
+                rotation_angle
+            )
+
+            rotated_rect = rotated_image.get_rect(
+                center=(
+                    int(self.x),
+                    int(self.y)
+                )
+            )
+
+            screen.blit(
+                rotated_image,
+                rotated_rect
+            )
+
+        else:
+
+            # Fallback graphics if image is missing
+
             pygame.draw.circle(
                 screen,
-                (80, 200, 255),
-                (cx, cy),
+                self.accent,
+                (int(self.x), int(self.y)),
+                self.radius
+            )
+
+            pygame.draw.circle(
+                screen,
+                (255, 255, 255),
+                (int(self.x), int(self.y)),
+                self.radius,
+                2
+            )
+
+        # --------------------------------------------------
+        # Shield visual
+        # --------------------------------------------------
+
+        if self.shield > 0:
+
+            pygame.draw.circle(
+                screen,
+                (70, 210, 230),
+                (int(self.x), int(self.y)),
+                self.radius + 8,
+                2
+            )
+
+        # --------------------------------------------------
+        # Dash visual effect
+        # --------------------------------------------------
+
+        if active_play_ms < self.dash_until:
+
+            pygame.draw.circle(
+                screen,
+                (70, 210, 230),
+                (int(self.x), int(self.y)),
                 self.radius + 5,
-                2,
+                2
             )
-
-        # Gun barrel pointing toward cursor
-        barrel_len = self.radius + 12
-        bx = self.x + math.cos(self.aim_angle) * barrel_len
-        by = self.y + math.sin(self.aim_angle) * barrel_len
-        pygame.draw.line(
-            screen,
-            (215, 225, 235),
-            (cx, cy),
-            (int(bx), int(by)),
-            6,
-        )
-
-        # Player body (flash red on hit)
-        body_color = (
-            (235, 85, 85)
-            if current_time < self.hit_flash_until
-            else self.color
-        )
-        pygame.draw.circle(screen, body_color, (cx, cy), self.radius)
-
-        # Inner character accent ring
-        pygame.draw.circle(
-            screen,
-            self.accent_color,
-            (cx, cy),
-            self.radius - 8,
-            2,
-        )
-
-        # Player outline
-        pygame.draw.circle(
-            screen,
-            (255, 255, 255),
-            (cx, cy),
-            self.radius,
-            2,
-        )
-
-        # Player name
-        name_text = self._name_font.render(
-            self.name,
-            True,
-            (255, 255, 255),
-        )
-        screen.blit(
-            name_text,
-            name_text.get_rect(center=(cx, cy - 40)),
-        )
